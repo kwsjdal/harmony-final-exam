@@ -20,39 +20,54 @@ export class ShareService {
       promptAction.showToast({ message: '保存中...', duration: 2000 })
 
       // 1. 截图
-      const pixelMap = await componentSnapshot.get(componentId)
+      const pixelMap: image.PixelMap = await componentSnapshot.get(componentId)
       if (!pixelMap) {
         promptAction.showToast({ message: '截图失败，请重试' })
         return false
       }
 
       // 2. 打包为 JPEG
-      const imagePacker = image.createImagePacker()
-      const packOpts: image.PackingOption = { format: 'image/jpeg', quality: 98 }
-      const arrayBuffer = await imagePacker.packing(pixelMap, packOpts)
-
-      // 3. 写入缓存目录
-      const imageName = `timetable_${Date.now()}.jpeg`
-      const imagePath = `${context.cacheDir}/${imageName}`
-      const file = fileIo.openSync(imagePath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE)
-      fileIo.writeSync(file.fd, arrayBuffer)
-      fileIo.closeSync(file.fd)
-
-      // 4. 存入系统相册
-      const fileUriStr = fileUri.getUriFromPath(imagePath)
-      const assetChangeRequest = photoAccessHelper.MediaAssetChangeRequest.createImageAssetRequest(context, fileUriStr)
-      const phAccessHelper = photoAccessHelper.getPhotoAccessHelper(context)
-      await phAccessHelper.applyChanges(assetChangeRequest)
-
-      // 5. 清理缓存
+      let arrayBuffer: ArrayBuffer
       try {
-        fileIo.unlinkSync(imagePath)
-      } catch (_) {
-        // 忽略清理失败
+        const imagePacker: image.ImagePacker = image.createImagePacker()
+        try {
+          const packOpts: image.PackingOption = { format: 'image/jpeg', quality: 98 }
+          arrayBuffer = await imagePacker.packing(pixelMap, packOpts)
+        } finally {
+          await imagePacker.release()
+        }
+      } finally {
+        await pixelMap.release()
       }
 
-      pixelMap.release()
-      imagePacker.release()
+      // 3. 写入缓存目录
+      const imageName: string = `timetable_${Date.now()}.jpeg`
+      const imagePath: string = `${context.cacheDir}/${imageName}`
+      const file: fileIo.File = await fileIo.open(imagePath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE)
+      try {
+        try {
+          const written: number = await fileIo.write(file.fd, arrayBuffer)
+          if (written !== arrayBuffer.byteLength) {
+            throw new Error('Incomplete timetable image write')
+          }
+        } finally {
+          await fileIo.close(file)
+        }
+
+        // 4. 存入系统相册
+        const fileUriStr: string = fileUri.getUriFromPath(imagePath)
+        const assetChangeRequest: photoAccessHelper.MediaAssetChangeRequest =
+          photoAccessHelper.MediaAssetChangeRequest.createImageAssetRequest(context, fileUriStr)
+        const phAccessHelper: photoAccessHelper.PhotoAccessHelper = photoAccessHelper.getPhotoAccessHelper(context)
+        await phAccessHelper.applyChanges(assetChangeRequest)
+      } finally {
+        // 5. 清理缓存
+        try {
+          await fileIo.unlink(imagePath)
+        } catch (_) {
+          // 忽略清理失败
+        }
+      }
 
       promptAction.showToast({ message: '已保存到相册' })
       return true
